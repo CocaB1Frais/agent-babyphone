@@ -62,7 +62,9 @@ fold the widget back. It turns half-transparent when nothing is happening.
 While the widget is running, a permission request or a question from an agent waits up to about
 two minutes for your click in the widget. If you don't answer there, or click **Dans le chat**, the
 usual dialog shows in the chat as before. When the widget is not running, nothing changes: the
-chat asks you as usual. A system notification tells you when an agent needs you while the widget
+chat asks you as usual. On Windows, while the Claude app is the window in front, requests go
+straight to the chat, and switching to the Claude app while one waits in the widget hands it to
+the chat right away. A system notification tells you when an agent needs you while the widget
 is hidden.
 
 ## Updates

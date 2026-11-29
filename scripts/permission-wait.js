@@ -16,6 +16,12 @@ function widgetAlive() {
   try { return Date.now() - Number(fs.readFileSync(path.join(root, 'alive'), 'utf8')) < ALIVE_MS } catch { return false }
 }
 
+// The widget writes the foreground app's process name to `front` (Windows). When the Claude
+// app is in front the user is looking at the chat, so its own dialog should take the choice.
+function claudeInFront() {
+  try { return fs.readFileSync(path.join(root, 'front'), 'utf8').trim() === 'claude' } catch { return false }
+}
+
 function summarize(tool, input = {}) {
   if (tool === 'Bash' || tool === 'PowerShell') return `${tool}: ${String(input.command || '').slice(0, 160)}`
   const file = input.file_path || input.path || input.notebook_path
@@ -41,7 +47,7 @@ process.stdin.on('data', d => (raw += d)).on('end', () => {
   const isQuestion = e.tool_name === 'AskUserQuestion'
   if (event === 'PreToolUse' && !isQuestion) process.exit(0)
   if (event === 'PermissionRequest' && isQuestion) process.exit(0) // handled at PreToolUse
-  if (!widgetAlive()) process.exit(0)
+  if (!widgetAlive() || claudeInFront()) process.exit(0)
   const input = e.tool_input || {}
 
   const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
@@ -69,6 +75,6 @@ process.stdin.on('data', d => (raw += d)).on('end', () => {
       if (d.behavior !== 'chat') process.stdout.write(JSON.stringify(reply(event, d, input)))
       process.exit(0)
     }
-    if (Date.now() - start > WAIT_MS || !widgetAlive()) { clearInterval(timer); cleanup(); process.exit(0) }
+    if (Date.now() - start > WAIT_MS || !widgetAlive() || claudeInFront()) { clearInterval(timer); cleanup(); process.exit(0) }
   }, 400)
 })

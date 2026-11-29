@@ -4,6 +4,7 @@ const { app, BrowserWindow, ipcMain, screen, Tray, Menu, nativeImage, shell, glo
 const fs = require('fs')
 const path = require('path')
 const os = require('os')
+const { spawn } = require('child_process')
 
 const DIR = path.join(os.homedir(), '.claude', 'agent-babyphone')
 const HIDE_MS = 12 * 60 * 60_000
@@ -61,7 +62,36 @@ function toCorner() {
   win.setBounds({ ...b, x: a.x + a.width - b.width - MARGIN, y: a.y + MARGIN })
 }
 
-function toggle() { if (win.isVisible()) win.hide(); else { win.showInactive(); setOpacity(1) } }
+// Windows drops a hidden window out of the topmost band; re-assert it on every show.
+function show() {
+  win.showInactive()
+  win.setAlwaysOnTop(false)
+  win.setAlwaysOnTop(true, 'screen-saver')
+  win.moveTop()
+  setOpacity(1)
+}
+function toggle() { if (win.isVisible()) win.hide(); else show() }
+
+// Windows only: a tiny PowerShell loop reports the foreground app, so the hook can leave
+// choices to the chat while the Claude app is in front. It exits when this process does.
+function watchForeground() {
+  if (process.platform !== 'win32') return
+  const ps = `Add-Type 'using System;using System.Runtime.InteropServices;public class FG{[DllImport("user32.dll")]public static extern IntPtr GetForegroundWindow();[DllImport("user32.dll")]public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);}'
+$last=''
+while (Get-Process -Id ${process.pid} -ErrorAction SilentlyContinue) {
+  $p=0; [void][FG]::GetWindowThreadProcessId([FG]::GetForegroundWindow(),[ref]$p)
+  $n=(Get-Process -Id $p -ErrorAction SilentlyContinue).ProcessName
+  if ($n -ne $last) { [Console]::Out.WriteLine($n); [Console]::Out.Flush(); $last=$n }
+  Start-Sleep -Milliseconds 400
+}`
+  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+  child.stdout.setEncoding('utf8')
+  child.stdout.on('data', d => {
+    const name = d.trim().split(/\r?\n/).pop() || ''
+    try { fs.writeFileSync(path.join(DIR, 'front'), name.toLowerCase()) } catch {}
+  })
+  app.on('will-quit', () => { try { child.kill() } catch {} })
+}
 
 // Fades between full and idle opacity instead of jumping.
 function setOpacity(target) {
@@ -124,14 +154,14 @@ function notifyNew(pending, sessions) {
       title: `${who} ${p.type === 'question' ? 'te pose une question' : 'demande la permission'}`,
       body: p.type === 'question' ? (p.questions?.[0]?.question || '') : p.summary, silent: !prefs.sound,
     })
-    n.on('click', () => { win.showInactive(); setOpacity(1) })
+    n.on('click', show)
     n.show()
   }
 }
 
 app.on('second-instance', (_e, argv) => {
   if (argv.includes('--updated')) { app.relaunch({ args: [__dirname] }); app.exit(0); return }
-  if (argv.includes('--show') && win) { win.showInactive(); setOpacity(1) }
+  if (argv.includes('--show') && win) show()
 })
 
 app.whenReady().then(() => {
@@ -153,7 +183,8 @@ app.whenReady().then(() => {
   win.setAlwaysOnTop(true, 'floating')
   win.setVisibleOnAllWorkspaces(true)
   win.loadFile(path.join(__dirname, 'index.html'))
-  win.once('ready-to-show', () => win.showInactive())
+  win.once('ready-to-show', show)
+  watchForeground()
   win.on('blur', () => win.webContents.send('collapse'))
   win.on('moved', () => { const b = win.getBounds(); prefs.x = b.x + b.width; prefs.y = b.y; savePrefs() })
 
@@ -178,7 +209,7 @@ app.whenReady().then(() => {
   applyAutostart()
 })
 
-app.on('will-quit', () => { globalShortcut.unregisterAll(); try { fs.rmSync(path.join(DIR, 'alive'), { force: true }) } catch {} })
+app.on('will-quit', () => { globalShortcut.unregisterAll(); for (const f of ['alive', 'front']) try { fs.rmSync(path.join(DIR, f), { force: true }) } catch {} })
 
 const safeId = id => typeof id === 'string' && /^[\w.-]+$/.test(id)
 const writeJson = (dir, id, data) => {
